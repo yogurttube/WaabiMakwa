@@ -1,0 +1,43 @@
+#pragma once
+
+#include "CoreMinimal.h"
+#include "GameFramework/Actor.h"
+#include "Makw_SurvivalSubsystem.h"
+#include "Makw_ResourcePickup.generated.h"
+
+class UBoxComponent;
+class UStaticMeshComponent;
+
+UCLASS(Blueprintable)
+class MAKWA_API AMakw_ResourcePickup : public AActor
+{
+	GENERATED_BODY()
+
+public:
+	AMakw_ResourcePickup();
+
+	UFUNCTION(BlueprintCallable, Category="Makw|Survival")
+	bool Makw_Collect(AActor* Interactor, FText& Message);
+
+protected:
+	virtual void BeginPlay() override;
+	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Makw|Survival")
+	TObjectPtr<UStaticMeshComponent> Makw_Mesh;
+
+	UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category="Makw|Survival")
+	TObjectPtr<UBoxComponent> Makw_InteractionBox;
+
+	UPROPERTY(EditInstanceOnly, BlueprintReadOnly, Category="Makw|Survival")
+	FName Makw_PortionID;
+
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Makw|Survival")
+	EMakw_Resource Makw_Resource = EMakw_Resource::Food;
+
+private:
+	TWeakObjectPtr<UMakw_SurvivalSubsystem> Survival;
+
+	UFUNCTION()
+	void Makw_RefreshPickup();
+};
