@@ -54,7 +54,7 @@ bool UMakw_SurvivalSubsystem::Makw_Consume(
 		return false;
 	}
 
-	// A small overflow is normal. Only near-full consumption counts as excess.
+	// Excess is based on the meter before consumption.
 	const bool bExcess = Meter >= 90.0f;
 	if (bExcess && !bConfirmExcess)
 	{

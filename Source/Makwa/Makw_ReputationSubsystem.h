@@ -14,7 +14,7 @@ class MAKWA_API UMakw_ReputationSubsystem : public UGameInstanceSubsystem
 	GENERATED_BODY()
 
 public:
-	// Fired only for newly accepted choices, never during save restoration.
+	// New choices only.
 	UPROPERTY(BlueprintAssignable, Category="Makw|Reputation")
 	FMakw_ChoiceRecorded Makw_OnChoiceRecorded;
 
@@ -33,7 +33,7 @@ public:
 	UFUNCTION(BlueprintPure, Category="Makw|Reputation")
 	TMap<FName, int32> Makw_GetChoices() const;
 
-	// Reject malformed snapshots without changing the current state.
+	// Invalid saves leave state unchanged.
 	UFUNCTION(BlueprintCallable, Category="Makw|Reputation")
 	bool Makw_RestoreChoices(const TMap<FName, int32>& SavedChoices);
 
