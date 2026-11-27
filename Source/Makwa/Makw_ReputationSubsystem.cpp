@@ -33,7 +33,7 @@ int32 UMakw_ReputationSubsystem::Makw_GetGreedScore() const
 
 int32 UMakw_ReputationSubsystem::Makw_GetOmenLevel() const
 {
-	// Bound the intensity, not the underlying reputation history.
+	// Clamp omen intensity, not greed.
 	return FMath::Clamp(Makw_GetGreedScore(), 0, 3);
 }
 

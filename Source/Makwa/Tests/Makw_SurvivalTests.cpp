@@ -55,7 +55,7 @@ bool FMakw_SurvivalTest::RunTest(const FString& Parameters)
 	TestTrue(TEXT("Restore valid snapshot"), Survival->Makw_RestoreSurvival(Snapshot));
 	TestEqual(TEXT("Restore food"), Survival->Makw_GetCount(Food), 3);
 	TestTrue(TEXT("Restore collected history"), Survival->Makw_WasCollected(TEXT("Cave.Food.01")));
-	// No engine-initialized reputation subsystem in this unit test.
+	// This test has no initialized reputation subsystem.
 	TestFalse(TEXT("Excess without reputation fails safely"), Survival->Makw_Consume(Water, true, Message));
 	TestEqual(TEXT("Failed excess keeps water"), Survival->Makw_GetCount(Water), 2);
 	TestFalse(TEXT("Feed without reputation fails safely"), Survival->Makw_FeedAnimal(TEXT("Cave.Animal"), Message));
