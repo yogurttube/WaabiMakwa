@@ -39,6 +39,8 @@ bool FMakw_SurvivalTest::RunTest(const FString& Parameters)
 	TestFalse(TEXT("Consumed item cannot respawn"), Survival->Makw_TryPickUp(TEXT("Cave.Food.01"), Food, Message));
 	TestTrue(TEXT("Drink"), Survival->Makw_Consume(Water, false, Message));
 	TestEqual(TEXT("Hydration restored"), Survival->Makw_GetSurvivalState().Hydration, 95.0f);
+	TestTrue(TEXT("Water requires confirmation at 95"), Survival->Makw_RequiresExcessConfirmation(Water));
+	TestFalse(TEXT("Food does not require confirmation at 85"), Survival->Makw_RequiresExcessConfirmation(Food));
 	TestFalse(TEXT("Excess requires confirmation"), Survival->Makw_Consume(Water, false, Message));
 	TestEqual(TEXT("Rejected consumption preserves inventory"), Survival->Makw_GetCount(Water), 2);
 

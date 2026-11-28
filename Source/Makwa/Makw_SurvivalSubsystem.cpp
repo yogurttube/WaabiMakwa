@@ -55,7 +55,7 @@ bool UMakw_SurvivalSubsystem::Makw_Consume(
 	}
 
 	// Excess is based on the meter before consumption.
-	const bool bExcess = Meter >= 90.0f;
+	const bool bExcess = Makw_RequiresExcessConfirmation(Resource);
 	if (bExcess && !bConfirmExcess)
 	{
 		Message = LOCTEXT("ExcessWarning", "You have already had enough.");
@@ -100,6 +100,15 @@ bool UMakw_SurvivalSubsystem::Makw_Consume(
 	}
 	Makw_OnSurvivalChanged.Broadcast();
 	return true;
+}
+
+bool UMakw_SurvivalSubsystem::Makw_RequiresExcessConfirmation(EMakw_Resource Resource) const
+{
+	if (Resource == EMakw_Resource::Food)
+	{
+		return State.Satiety >= 90.0f;
+	}
+	return Resource == EMakw_Resource::Water && State.Hydration >= 90.0f;
 }
 
 bool UMakw_SurvivalSubsystem::Makw_FeedAnimal(FName AnimalID, FText& Message)

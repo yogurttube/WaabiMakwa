@@ -57,6 +57,8 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Makw|Survival")
 	bool Makw_Consume(EMakw_Resource Resource, bool bConfirmExcess, FText& Message);
 
+	bool Makw_RequiresExcessConfirmation(EMakw_Resource Resource) const;
+
 	UFUNCTION(BlueprintCallable, Category="Makw|Survival")
 	bool Makw_FeedAnimal(FName AnimalID, FText& Message);
 
