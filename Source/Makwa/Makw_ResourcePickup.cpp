@@ -1,6 +1,5 @@
 #include "Makw_ResourcePickup.h"
 #include "MakwaCharacter.h"
-#include "Components/CapsuleComponent.h"
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/GameInstance.h"
@@ -71,14 +70,18 @@ void AMakw_ResourcePickup::Makw_InteractNative(AMakwaCharacter* Interactor)
 
 	FText Message;
 	Makw_Collect(Interactor, Message);
-	Interactor->Makw_ForwardHUDMessage(Message, 2.0f);
+	if (!Message.IsEmpty())
+	{
+		Interactor->Makw_ForwardHUDMessage(Message, 2.0f);
+	}
 }
 
 bool AMakw_ResourcePickup::Makw_Collect(AActor* Interactor, FText& Message)
 {
-	if (!IsValid(Interactor) || !Makw_InteractionBox->IsOverlappingActor(Interactor))
+	Message = FText::GetEmpty();
+	if (!IsValid(Interactor) || IsHidden() || !GetActorEnableCollision() ||
+		!Makw_InteractionBox->IsOverlappingActor(Interactor))
 	{
-		Message = LOCTEXT("TooFar", "Move closer.");
 		return false;
 	}
 
@@ -120,8 +123,7 @@ void AMakw_ResourcePickup::Makw_OnBeginOverlap(UPrimitiveComponent* OverlappedCo
 	bool bFromSweep, const FHitResult& SweepResult)
 {
 	AMakwaCharacter* Character = Cast<AMakwaCharacter>(OtherActor);
-	if (IsValid(Character) && OtherComp == Character->GetCapsuleComponent() &&
-		!IsHidden() && GetActorEnableCollision())
+	if (IsValid(Character) && !IsHidden() && GetActorEnableCollision())
 	{
 		Character->Makw_SetNearbyInteractable(this, true);
 	}
@@ -131,7 +133,7 @@ void AMakw_ResourcePickup::Makw_OnEndOverlap(UPrimitiveComponent* OverlappedComp
 	AActor* OtherActor, UPrimitiveComponent* OtherComp, int32 OtherBodyIndex)
 {
 	AMakwaCharacter* Character = Cast<AMakwaCharacter>(OtherActor);
-	if (IsValid(Character) && OtherComp == Character->GetCapsuleComponent())
+	if (IsValid(Character) && !Makw_InteractionBox->IsOverlappingActor(Character))
 	{
 		Character->Makw_SetNearbyInteractable(this, false);
 	}
@@ -144,7 +146,7 @@ void AMakw_ResourcePickup::Makw_UpdateNearbyCharacters(bool bNearby)
 	for (AActor* Actor : Actors)
 	{
 		AMakwaCharacter* Character = Cast<AMakwaCharacter>(Actor);
-		if (IsValid(Character) && (!bNearby || Makw_InteractionBox->IsOverlappingComponent(Character->GetCapsuleComponent())))
+		if (IsValid(Character))
 		{
 			Character->Makw_SetNearbyInteractable(this, bNearby);
 		}
