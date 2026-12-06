@@ -1,6 +1,9 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MakwaCharacter.h"
+#include "Makw_CharacterMovement.h"
+#include "Makw_Ladder.h"
+#include "EngineUtils.h"
 #include "Engine/LocalPlayer.h"
 #include "Camera/CameraComponent.h"
 #include "Components/CapsuleComponent.h"
@@ -23,7 +26,8 @@
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 
-AMakwaCharacter::AMakwaCharacter()
+AMakwaCharacter::AMakwaCharacter(const FObjectInitializer& ObjectInitializer)
+	: Super(ObjectInitializer.SetDefaultSubobjectClass<UMakw_CharacterMovement>(ACharacter::CharacterMovementComponentName))
 {
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
 
@@ -261,8 +265,49 @@ void AMakwaCharacter::Look(const FInputActionValue& Value)
 	DoLook(LookAxisVector.X, LookAxisVector.Y);
 }
 
+bool AMakwaCharacter::Makw_TryMountLadder(AMakw_Ladder* Ladder)
+{
+	const APlayerController* PC = Cast<APlayerController>(GetController());
+	UMakw_CharacterMovement* Movement = Cast<UMakw_CharacterMovement>(GetCharacterMovement());
+	if (!IsValid(Movement))
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Makw Ladder: character does not have Makw_CharacterMovement."));
+		return false;
+	}
+	if (!IsValid(PC) || PC->IsMoveInputIgnored() || PC->IsLookInputIgnored() || Makw_IsRollActive())
+	{
+		UE_LOG(LogTemp, Warning, TEXT("Makw Ladder: mount blocked by controller input or roll state."));
+		return false;
+	}
+	return Movement->Makw_TryMount(Ladder);
+}
+
+bool AMakwaCharacter::Makw_IsClimbing() const
+{
+	const UMakw_CharacterMovement* Movement = Cast<UMakw_CharacterMovement>(GetCharacterMovement());
+	return IsValid(Movement) && Movement->Makw_IsClimbing();
+}
+
+float AMakwaCharacter::Makw_GetClimbVelocity() const
+{
+	return Makw_IsClimbing() ? static_cast<float>(GetVelocity().Z) : 0.0f;
+}
+
+void AMakwaCharacter::Makw_DetachLadder()
+{
+	if (UMakw_CharacterMovement* Movement = Cast<UMakw_CharacterMovement>(GetCharacterMovement()))
+	{
+		Movement->Makw_Detach();
+	}
+}
+
 void AMakwaCharacter::DoMove(float Right, float Forward)
 {
+	if (Makw_IsClimbing())
+	{
+		AddMovementInput(FVector::UpVector, Forward);
+		return;
+	}
 	if (GetController() != nullptr)
 	{
 		const FRotator Rotation = GetController()->GetControlRotation();
@@ -288,6 +333,17 @@ void AMakwaCharacter::DoLook(float Yaw, float Pitch)
 
 void AMakwaCharacter::DoJumpStart()
 {
+	if (Makw_IsClimbing())
+	{
+		if (GetController() && !GetController()->IsMoveInputIgnored())
+		{
+			if (UMakw_CharacterMovement* Movement = Cast<UMakw_CharacterMovement>(GetCharacterMovement()))
+			{
+				Movement->Makw_JumpOffLadder();
+			}
+		}
+		return;
+	}
 	if (Makw_CanSpendStamina(Makw_JumpCost) && !Makw_IsRollActive())
 	{
 		Jump();
@@ -301,6 +357,10 @@ void AMakwaCharacter::DoJumpEnd()
 
 void AMakwaCharacter::Makw_TryInteract()
 {
+	if (Makw_IsClimbing())
+	{
+		return;
+	}
 	const APlayerController* PC = Cast<APlayerController>(GetController());
 	UWorld* World = GetWorld();
 	if (!IsValid(PC) || !IsValid(PC->PlayerCameraManager) || !World)
@@ -313,16 +373,8 @@ void AMakwaCharacter::Makw_TryInteract()
 	const FVector End = Start + PC->PlayerCameraManager->GetCameraRotation().Vector() * 1500.0f;
 	FCollisionQueryParams Params(SCENE_QUERY_STAT(MakwInteraction), false, this);
 	FHitResult Hit;
-	if (!World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params))
-	{
-		return;
-	}
-
+	World->LineTraceSingleByChannel(Hit, Start, End, ECC_Visibility, Params);
 	AActor* Target = Hit.GetActor();
-	if (!IsValid(Target))
-	{
-		return;
-	}
 
 	if (IMakw_Interactable* Native = Cast<IMakw_Interactable>(Target))
 	{
@@ -330,7 +382,47 @@ void AMakwaCharacter::Makw_TryInteract()
 		return;
 	}
 
-	Makw_InteractLegacy(Target);
+	// A camera ray can miss a narrow ladder or hit the wall behind it.
+	// Search only on interaction input; no per-frame actor scan.
+	if (!PC->IsMoveInputIgnored() && !PC->IsLookInputIgnored() && !Makw_IsRollActive())
+	{
+		const float HalfHeight = GetCapsuleComponent()->GetScaledCapsuleHalfHeight();
+		const FVector Position = GetActorLocation();
+		AMakw_Ladder* Nearest = nullptr;
+		double BestDistance = TNumericLimits<double>::Max();
+		for (TActorIterator<AMakw_Ladder> It(World); It; ++It)
+		{
+			AMakw_Ladder* Ladder = *It;
+			if (!IsValid(Ladder) || Ladder->IsHidden() || !Ladder->GetActorEnableCollision())
+			{
+				continue;
+			}
+			const FVector Bottom = Ladder->Makw_GetClimbPoint(false, HalfHeight);
+			const FVector Top = Ladder->Makw_GetClimbPoint(true, HalfHeight);
+			const bool bTop = FMath::Abs(Position.Z - Top.Z) < FMath::Abs(Position.Z - Bottom.Z);
+			const FVector Entry = bTop ? Top : Bottom;
+			const FVector Exit = Ladder->Makw_GetExitPoint(bTop, HalfHeight);
+			const double Distance = FMath::Min(FVector::DistSquared(Position, Entry), FVector::DistSquared(Position, Exit));
+			const double Range = FMath::Max(1.0, static_cast<double>(Ladder->Makw_MountRange));
+			if (Distance <= FMath::Square(Range) && Distance < BestDistance)
+			{
+				BestDistance = Distance;
+				Nearest = Ladder;
+			}
+		}
+		if (IsValid(Nearest))
+		{
+			UE_LOG(LogTemp, Display, TEXT("Makw Ladder: nearby candidate %s."), *GetNameSafe(Nearest));
+			if (Makw_TryMountLadder(Nearest))
+			{
+				return;
+			}
+		}
+	}
+	if (IsValid(Target))
+	{
+		Makw_InteractLegacy(Target);
+	}
 }
 
 void AMakwaCharacter::Makw_SetNearbyInteractable(AActor* Interactable, bool bNearby)
@@ -363,9 +455,20 @@ AActor* AMakwaCharacter::Makw_GetPromptActor(AActor* LegacyActor) const
 		AActor* Actor = Makw_NearbyInteractables[Index].Get();
 		if (IsValid(Actor) && !Actor->IsHidden() && Actor->GetActorEnableCollision())
 		{
+			if (const AMakw_Ladder* Ladder = Cast<AMakw_Ladder>(Actor))
+			{
+				if (!Ladder->Makw_CanShowPrompt(this))
+				{
+					continue;
+				}
+			}
 			return Actor;
 		}
 	}
 
+	if (const AMakw_Ladder* Ladder = Cast<AMakw_Ladder>(LegacyActor))
+	{
+		return Ladder->Makw_CanShowPrompt(this) ? LegacyActor : nullptr;
+	}
 	return IsValid(LegacyActor) ? LegacyActor : nullptr;
 }

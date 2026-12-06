@@ -12,6 +12,7 @@ class USpringArmComponent;
 class UCameraComponent;
 class UInputAction;
 class UAnimMontage;
+class AMakw_Ladder;
 struct FInputActionValue;
 enum class EMakw_Resource : uint8;
 
@@ -107,7 +108,18 @@ private:
 	void Makw_ConsumeResource(EMakw_Resource Resource);
 
 public:
-	AMakwaCharacter();
+	AMakwaCharacter(const FObjectInitializer& ObjectInitializer = FObjectInitializer::Get());
+
+	bool Makw_TryMountLadder(AMakw_Ladder* Ladder);
+
+	UFUNCTION(BlueprintPure, Category="Makw|Ladder")
+	bool Makw_IsClimbing() const;
+
+	UFUNCTION(BlueprintPure, Category="Makw|Ladder")
+	float Makw_GetClimbVelocity() const;
+
+	UFUNCTION(BlueprintCallable, Category="Makw|Ladder")
+	void Makw_DetachLadder();
 
 protected:
 	virtual void BeginPlay() override;
