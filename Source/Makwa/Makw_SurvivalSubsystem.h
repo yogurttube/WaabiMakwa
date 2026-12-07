@@ -57,6 +57,10 @@ public:
 	UFUNCTION(BlueprintCallable, Category="Makw|Survival")
 	bool Makw_Consume(EMakw_Resource Resource, bool bConfirmExcess, FText& Message);
 
+	// A deliberate paired meal at a checkpoint, not ordinary excess consumption.
+	UFUNCTION(BlueprintCallable, Category="Makw|Survival")
+	bool Makw_TryRestMeal(FText& Message);
+
 	bool Makw_RequiresExcessConfirmation(EMakw_Resource Resource) const;
 
 	UFUNCTION(BlueprintCallable, Category="Makw|Survival")

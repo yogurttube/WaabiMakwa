@@ -150,7 +150,18 @@ protected:
 	UPROPERTY(EditAnywhere, Category="Makw|Crow")
 	TObjectPtr<UAnimSequence> Makw_EatAnimation;
 
+	// These lines play only after the decline cinematic confirms an impact.
+	UPROPERTY(EditAnywhere, Category="Makw|Narrative", meta=(MultiLine=true))
+	FText Makw_DeathThought = NSLOCTEXT("MakwCrowNarrative", "DeathThought", "Was that meant for me?");
+
+	UPROPERTY(EditAnywhere, Category="Makw|Narrative", meta=(MultiLine=true))
+	FText Makw_DeathBonfireThought = NSLOCTEXT("MakwCrowNarrative", "DeathReflection", "I keep thinking about the crow. Perhaps I should have spared some of what I had.");
+
+	UPROPERTY(EditAnywhere, Category="Makw|Narrative", meta=(ClampMin="0.5", ClampMax="30.0"))
+	float Makw_DeathThoughtDuration = 5.0f;
+
 private:
+	bool bMakw_CrowLanded = false;
 	bool bMakw_Resolved = false;
 	bool bMakw_InputBound = false;
 	FTimerHandle Makw_AnimationTimer;

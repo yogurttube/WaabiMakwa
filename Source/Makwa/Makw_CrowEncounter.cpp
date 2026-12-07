@@ -349,14 +349,14 @@ bool AMakw_CrowEncounter::Makw_CanChoose() const
 {
 	const AMakwaCharacter* Character = Makw_ActiveCharacter.Get();
 	const APlayerController* PC = Makw_ActiveController.Get();
-	return !bMakw_Resolved && IsValid(Character) && IsValid(PC) &&
+	return !bMakw_Resolved && IsValid(Character) && Character->Makw_IsAlive() && IsValid(PC) &&
 		PC->GetPawn() == Character && !PC->IsLookInputIgnored() && !PC->IsMoveInputIgnored() &&
 		GetActorEnableCollision() && Makw_InteractionBox->IsOverlappingActor(Character);
 }
 
 void AMakw_CrowEncounter::Makw_ShowPrompt(AMakwaCharacter* Character)
 {
-	if (bMakw_Resolved || Makw_ActiveCharacter.IsValid() || !IsValid(Character))
+	if (bMakw_Resolved || Makw_ActiveCharacter.IsValid() || !IsValid(Character) || !Character->Makw_IsAlive())
 	{
 		return;
 	}
@@ -413,6 +413,15 @@ void AMakw_CrowEncounter::Makw_InteractNative(AMakwaCharacter* Interactor)
 
 void AMakw_CrowEncounter::Makw_Feed()
 {
+	if (AMakwaCharacter* Character = Makw_ActiveCharacter.Get())
+	{
+		if (!Character->Makw_IsAlive())
+		{
+			Makw_ClosePrompt();
+			Character->Makw_TryInteract();
+			return;
+		}
+	}
 	if (!Makw_CanChoose())
 	{
 		return;
@@ -506,6 +515,7 @@ void AMakw_CrowEncounter::Makw_Decline()
 
 	bMakw_Resolved = true;
 	bMakw_CinematicActive = true;
+	bMakw_CrowLanded = false;
 	Makw_RuntimeCamera = Camera;
 	Makw_FallingCrow = FallingCrow;
 	Makw_PreviousViewTarget = PC->GetViewTarget();
@@ -556,6 +566,7 @@ void AMakw_CrowEncounter::Makw_OnCrowLanded(const FVector& ImpactPoint, float An
 	{
 		return;
 	}
+	bMakw_CrowLanded = true;
 	Makw_FallingCrow.Reset();
 	Makw_DeathFocus = ImpactPoint;
 	Makw_TrackFallingCrow();
@@ -576,9 +587,43 @@ void AMakw_CrowEncounter::Makw_FinishDeathSequence()
 		FallingCrow->Destroy();
 		UE_LOG(LogTemp, Warning, TEXT("Crow drop timed out for %s. Check floor collision."), *GetName());
 	}
+	// ClosePrompt clears the character reference, so capture it before cleanup.
+	TWeakObjectPtr<AMakwaCharacter> CharacterRef = Makw_ActiveCharacter;
+	const bool bWitnessedDeath = bMakw_CrowLanded;
+	bMakw_CrowLanded = false;
 	Makw_ReplaceOriginal();
 	Makw_RestoreControl();
 	Makw_ClosePrompt();
+
+	AMakwaCharacter* Character = CharacterRef.Get();
+	if (!bWitnessedDeath || !IsValid(Character) || !Character->IsLocallyControlled())
+	{
+		return;
+	}
+
+	// Reuse the bear's one-time discovery queue, with an encounter-specific key.
+	const FName DiscoveryID(*(FString(TEXT("CrowDeath.")) + Makw_ChoiceID.ToString()));
+	Character->Makw_RecordReflection(DiscoveryID, Makw_DeathBonfireThought);
+
+	if (!Makw_DeathThought.IsEmpty())
+	{
+		// Give the player camera a moment to update its cached FOV after the cut.
+		// Bind weakly to the character, so travel/destruction cannot leave a dangling callback.
+		FTimerHandle ThoughtTimer;
+		const FText Thought = Makw_DeathThought;
+		const float Duration = Makw_DeathThoughtDuration;
+		GetWorldTimerManager().SetTimer(ThoughtTimer,
+			FTimerDelegate::CreateWeakLambda(Character, [CharacterRef, Thought, Duration]()
+			{
+				if (AMakwaCharacter* Player = CharacterRef.Get())
+				{
+					if (Player->IsLocallyControlled())
+					{
+						Player->Makw_ShowMonologue(Thought, Duration);
+					}
+				}
+			}), 0.1f, false);
+	}
 }
 
 void AMakw_CrowEncounter::Makw_RestoreControl()

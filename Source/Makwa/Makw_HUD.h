@@ -37,11 +37,13 @@ private:
 	TWeakObjectPtr<AMakwaCharacter> Makw_Character;
 	TWeakObjectPtr<APlayerController> Makw_Controller;
 	TWeakObjectPtr<UProgressBar> Makw_StaminaWidget;
+	TWeakObjectPtr<UProgressBar> Makw_HealthWidget;
 
 	UFUNCTION()
 	void Makw_OnPawnChanged(APawn* OldPawn, APawn* NewPawn);
 
 	void Makw_UpdateStaminaWidget(float Stamina);
+	void Makw_UpdateHealthWidget(float Health);
 
 	UFUNCTION()
 	void Makw_UpdateSurvivalWidgets();

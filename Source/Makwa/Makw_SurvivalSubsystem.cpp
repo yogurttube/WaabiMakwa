@@ -68,11 +68,18 @@ bool UMakw_SurvivalSubsystem::Makw_Consume(
 	{
 		UGameInstance* Instance = GetGameInstance();
 		Reputation = Instance ? Instance->GetSubsystem<UMakw_ReputationSubsystem>() : nullptr;
-		ChoiceID = FName(*(FString(TEXT("Consume.")) + Inventory[0].ToString()));
-		if (!Reputation || Reputation->Makw_HasResolvedChoice(ChoiceID))
+		if (!Reputation)
 		{
 			Message = LOCTEXT("ConsumptionUnavailable", "Cannot consume this portion.");
 			return false;
+		}
+		const FString PortionName = Inventory[0].ToString();
+		ChoiceID = FName(*(FString(TEXT("Consume.")) + PortionName));
+		// Respawned portions can be consumed again. Keep each excess choice distinct
+		// so death never erases prior greed or makes a respawned item unusable.
+		for (int32 Repeat = 1; Reputation->Makw_HasResolvedChoice(ChoiceID); ++Repeat)
+		{
+			ChoiceID = FName(*FString::Printf(TEXT("ConsumeRepeat.%d.%s"), Repeat, *PortionName));
 		}
 	}
 
@@ -98,6 +105,27 @@ bool UMakw_SurvivalSubsystem::Makw_Consume(
 		Message = bFood ? LOCTEXT("Ate", "Food consumed.")
 						: LOCTEXT("Drank", "Water consumed.");
 	}
+	Makw_OnSurvivalChanged.Broadcast();
+	return true;
+}
+
+bool UMakw_SurvivalSubsystem::Makw_TryRestMeal(FText& Message)
+{
+	Message = FText::GetEmpty();
+	if (State.Satiety >= 100.0f && State.Hydration >= 100.0f)
+	{
+		return false;
+	}
+	// Validate the entire cost before changing either inventory or meter.
+	if (State.Food.IsEmpty() || State.Water.IsEmpty())
+	{
+		return false;
+	}
+	State.Food.RemoveAt(0);
+	State.Water.RemoveAt(0);
+	State.Satiety = 100.0f;
+	State.Hydration = 100.0f;
+	// Collected IDs remain collected; this is not a pickup reset.
 	Makw_OnSurvivalChanged.Broadcast();
 	return true;
 }

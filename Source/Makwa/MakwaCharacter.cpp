@@ -1,8 +1,12 @@
 // Copyright Epic Games, Inc. All Rights Reserved.
 
 #include "MakwaCharacter.h"
+#include "Makw_DeathComponent.h"
+#include "Components/InputComponent.h"
+#include "InputCoreTypes.h"
 #include "Makw_CharacterMovement.h"
 #include "Makw_Ladder.h"
+#include "Makw_MonologuePoint.h"
 #include "EngineUtils.h"
 #include "Engine/LocalPlayer.h"
 #include "Camera/CameraComponent.h"
@@ -29,6 +33,7 @@
 AMakwaCharacter::AMakwaCharacter(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer.SetDefaultSubobjectClass<UMakw_CharacterMovement>(ACharacter::CharacterMovementComponentName))
 {
+	Makw_Death = CreateDefaultSubobject<UMakw_DeathComponent>(TEXT("Makw_Death"));
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
 
 	bUseControllerRotationPitch = false;
@@ -71,13 +76,208 @@ void AMakwaCharacter::BeginPlay()
 
 void AMakwaCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	Makw_EndMonologueCamera();
 	GetWorldTimerManager().ClearTimer(Makw_StaminaTimer);
 	Super::EndPlay(EndPlayReason);
 }
 
+void AMakwaCharacter::UnPossessed()
+{
+	Makw_EndMonologueCamera();
+	Super::UnPossessed();
+}
+
+void AMakwaCharacter::Makw_ShowMonologue(const FText& Thought, float Duration)
+{
+	if (!Makw_IsAlive() || Thought.IsEmpty() || !IsLocallyControlled() || bMakw_MonologueActive)
+	{
+		return;
+	}
+
+	const float SafeDuration = FMath::IsFinite(Duration) ? FMath::Clamp(Duration, 0.5f, 30.0f) : 5.0f;
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	UWorld* World = GetWorld();
+	APlayerCameraManager* Camera = nullptr;
+	if (IsValid(PC))
+	{
+		Camera = PC->PlayerCameraManager;
+	}
+	if (!World || !IsValid(PC) || !IsValid(Camera) || !PC->IsLocalController())
+	{
+		Makw_ForwardHUDMessage(Thought, SafeDuration);
+		return;
+	}
+
+	// The active camera can be the bonfire camera, not just FollowCamera.
+	Makw_MonologueController = PC;
+	Makw_MonologueCamera = Camera;
+	Makw_MonologueOriginalFOV = Camera->GetFOVAngle();
+	Makw_MonologueTargetFOV = FMath::Max(5.0f, Makw_MonologueOriginalFOV - FMath::Clamp(Makw_MonologueZoomDegrees, 0.0f, 20.0f));
+	Makw_MonologueActiveBlend = FMath::Min(FMath::Clamp(Makw_MonologueBlendTime, 0.05f, 1.0f), SafeDuration * 0.5f);
+	Makw_MonologueDuration = SafeDuration;
+	Makw_MonologueStartTime = World->GetTimeSeconds();
+	bMakw_MonologueActive = true;
+
+	// IgnoreLookInput stacks: release exactly this lock when the thought ends.
+	PC->SetIgnoreLookInput(true);
+	GetWorldTimerManager().SetTimer(Makw_MonologueCameraTimer, this,
+		&AMakwaCharacter::Makw_UpdateMonologueCamera, 1.0f / 60.0f, true);
+	Makw_ForwardHUDMessage(Thought, SafeDuration);
+}
+
+void AMakwaCharacter::Makw_RecordReflection(FName DiscoveryID, const FText& Thought)
+{
+	if (!Makw_IsAlive() || !IsLocallyControlled() || DiscoveryID.IsNone() || Thought.IsEmpty() || Makw_RecordedReflections.Contains(DiscoveryID))
+	{
+		return;
+	}
+	Makw_RecordedReflections.Add(DiscoveryID);
+	Makw_PendingReflections.Add(Thought);
+}
+
+void AMakwaCharacter::Makw_PlayBonfireReflection(const FText& OpeningThought, const FText& MealMessage, float LineDuration)
+{
+	if (bMakw_MonologueActive || !IsLocallyControlled())
+	{
+		return;
+	}
+	TArray<FText> Lines;
+	if (!MealMessage.IsEmpty()) { Lines.Add(MealMessage); }
+	if (!OpeningThought.IsEmpty()) { Lines.Add(OpeningThought); }
+	// Keep the scene short; remaining discoveries wait for the next rest.
+	const int32 Count = FMath::Min(3, Makw_PendingReflections.Num());
+	for (int32 Index = 0; Index < Count; ++Index)
+	{
+		Lines.Add(Makw_PendingReflections[Index]);
+	}
+	if (Lines.IsEmpty()) { return; }
+	const float Seconds = FMath::IsFinite(LineDuration) ? FMath::Clamp(LineDuration, 2.0f, 15.0f) : 5.0f;
+	Makw_ShowMonologue(Lines[0], Seconds);
+	if (!bMakw_MonologueActive) { return; }
+	Makw_ActiveReflectionLines = MoveTemp(Lines);
+	Makw_NextReflectionLine = 1;
+	Makw_ReflectionLineDuration = Seconds;
+	Makw_NextReflectionTime = Makw_MonologueStartTime + Seconds;
+	Makw_MonologueDuration = Seconds * Makw_ActiveReflectionLines.Num();
+	// Remove only the queued discoveries selected for this scene.
+	if (Count > 0) { Makw_PendingReflections.RemoveAt(0, Count); }
+}
+
+void AMakwaCharacter::Makw_UpdateMonologueCamera()
+{
+	UWorld* World = GetWorld();
+	APlayerController* PC = Makw_MonologueController.Get();
+	APlayerCameraManager* Camera = Makw_MonologueCamera.Get();
+	if (!bMakw_MonologueActive || !World || !IsValid(PC) || !IsValid(Camera) ||
+		GetController() != PC || PC->PlayerCameraManager != Camera)
+	{
+		Makw_EndMonologueCamera();
+		return;
+	}
+
+	// Display one thought at a time, holding the same camera lock throughout.
+	if (Makw_ActiveReflectionLines.IsValidIndex(Makw_NextReflectionLine) &&
+		World->GetTimeSeconds() >= Makw_NextReflectionTime)
+	{
+		Makw_ForwardHUDMessage(Makw_ActiveReflectionLines[Makw_NextReflectionLine++], Makw_ReflectionLineDuration);
+		Makw_NextReflectionTime = World->GetTimeSeconds() + Makw_ReflectionLineDuration;
+		// A long frame should not truncate the remaining lines.
+		Makw_MonologueDuration = static_cast<float>(Makw_NextReflectionTime - Makw_MonologueStartTime) +
+			(Makw_ActiveReflectionLines.Num() - Makw_NextReflectionLine) * Makw_ReflectionLineDuration;
+	}
+	const float Elapsed = static_cast<float>(FMath::Max(0.0, static_cast<double>(World->GetTimeSeconds()) - Makw_MonologueStartTime));
+	if (Elapsed >= Makw_MonologueDuration + Makw_MonologueActiveBlend)
+	{
+		Makw_EndMonologueCamera();
+		return;
+	}
+
+	const float LinearAlpha = Elapsed < Makw_MonologueDuration
+		? FMath::Clamp(Elapsed / Makw_MonologueActiveBlend, 0.0f, 1.0f)
+		: 1.0f - FMath::Clamp((Elapsed - Makw_MonologueDuration) / Makw_MonologueActiveBlend, 0.0f, 1.0f);
+	const float Alpha = LinearAlpha * LinearAlpha * (3.0f - 2.0f * LinearAlpha);
+	Camera->SetFOV(FMath::Lerp(Makw_MonologueOriginalFOV, Makw_MonologueTargetFOV, Alpha));
+}
+
+void AMakwaCharacter::Makw_EndMonologueCamera()
+{
+	if (GetWorld())
+	{
+		GetWorldTimerManager().ClearTimer(Makw_MonologueCameraTimer);
+	}
+	if (bMakw_MonologueActive)
+	{
+		if (APlayerCameraManager* Camera = Makw_MonologueCamera.Get())
+		{
+			Camera->UnlockFOV();
+		}
+		if (APlayerController* PC = Makw_MonologueController.Get())
+		{
+			PC->SetIgnoreLookInput(false);
+		}
+	}
+	bMakw_MonologueActive = false;
+	Makw_ActiveReflectionLines.Reset();
+	Makw_NextReflectionLine = 0;
+	Makw_MonologueController.Reset();
+	Makw_MonologueCamera.Reset();
+}
+
+float AMakwaCharacter::Makw_GetHealth() const
+{
+	return Makw_Death ? Makw_Death->Makw_GetHealth() : 100.0f;
+}
+
+bool AMakwaCharacter::Makw_IsAlive() const
+{
+	return !Makw_Death || Makw_Death->Makw_GetLifeState() == EMakw_LifeState::Alive;
+}
+
+bool AMakwaCharacter::Makw_IsSpirit() const
+{
+	return Makw_Death && Makw_Death->Makw_GetLifeState() == EMakw_LifeState::Spirit;
+}
+
+bool AMakwaCharacter::Makw_SetDeathCheckpoint()
+{
+	return Makw_Death && Makw_Death->Makw_SetCheckpoint();
+}
+
+void AMakwaCharacter::Makw_ApplyHealthDamage(float Amount)
+{
+	if (Makw_Death) { Makw_Death->Makw_ApplyDamage(Amount); }
+}
+
+void AMakwaCharacter::Makw_HealHealth(float Amount)
+{
+	if (Makw_Death) { Makw_Death->Makw_Heal(Amount); }
+}
+
+void AMakwaCharacter::Makw_CancelNarrativeForDeath()
+{
+	Makw_EndMonologueCamera();
+}
+
+void AMakwaCharacter::Makw_EmergencyRecover()
+{
+	if (Makw_Death) { Makw_Death->Makw_EmergencyRecover(); }
+}
+
+void AMakwaCharacter::Landed(const FHitResult& Hit)
+{
+	const float DownSpeed = static_cast<float>(FMath::Max(0.0, -GetVelocity().Z));
+	Super::Landed(Hit);
+	if (Makw_Death) { Makw_Death->Makw_HandleLanding(DownSpeed); }
+}
+
+void AMakwaCharacter::FellOutOfWorld(const UDamageType& DamageType)
+{
+	if (!Makw_Death || !Makw_Death->Makw_HandleVoid()) { Super::FellOutOfWorld(DamageType); }
+}
+
 bool AMakwaCharacter::Makw_CanSpendStamina(float Cost) const
 {
-	return FMath::IsFinite(Cost) && Cost > 0.0f && Makw_Stamina >= Cost;
+	return FMath::IsFinite(Cost) && Cost > 0.0f && (Makw_IsSpirit() || (Makw_IsAlive() && Makw_Stamina >= Cost));
 }
 
 bool AMakwaCharacter::Makw_IsRollActive() const
@@ -124,6 +324,7 @@ bool AMakwaCharacter::Makw_TryRoll(UAnimMontage* Montage)
 
 void AMakwaCharacter::Makw_SpendStamina(float Cost)
 {
+	if (!Makw_IsAlive()) { return; }
 	UWorld* World = GetWorld();
 	if (!World || !Makw_CanSpendStamina(Cost))
 	{
@@ -165,6 +366,7 @@ void AMakwaCharacter::Makw_RegenerateStamina()
 
 void AMakwaCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
+	PlayerInputComponent->BindKey(EKeys::K, IE_Pressed, this, &AMakwaCharacter::Makw_EmergencyRecover).bConsumeInput = false;
 	if (UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(PlayerInputComponent))
 	{
 
@@ -209,6 +411,7 @@ void AMakwaCharacter::Makw_Drink()
 
 void AMakwaCharacter::Makw_ConsumeResource(EMakw_Resource Resource)
 {
+	if (!Makw_IsAlive()) { return; }
 	const bool bFood = Resource == EMakw_Resource::Food;
 	const double ConfirmUntil = bFood ? Makw_FoodConfirmUntil : Makw_WaterConfirmUntil;
 	Makw_FoodConfirmUntil = -1.0;
@@ -357,10 +560,16 @@ void AMakwaCharacter::DoJumpEnd()
 
 void AMakwaCharacter::Makw_TryInteract()
 {
-	if (Makw_IsClimbing())
+	if (!Makw_IsAlive() && !Makw_IsSpirit())
+	{
+		if (Makw_Death) { Makw_Death->Makw_ReleaseSpirit(); }
+		return;
+	}
+	if (bMakw_MonologueActive || Makw_IsClimbing())
 	{
 		return;
 	}
+	if (Makw_IsSpirit() && Makw_Death && Makw_Death->Makw_TryReclaim()) { return; }
 	const APlayerController* PC = Cast<APlayerController>(GetController());
 	UWorld* World = GetWorld();
 	if (!IsValid(PC) || !IsValid(PC->PlayerCameraManager) || !World)
@@ -378,8 +587,26 @@ void AMakwaCharacter::Makw_TryInteract()
 
 	if (IMakw_Interactable* Native = Cast<IMakw_Interactable>(Target))
 	{
-		Native->Makw_InteractNative(this);
-		return;
+		if (Makw_IsAlive() || Cast<AMakw_Ladder>(Target))
+		{
+			Native->Makw_InteractNative(this);
+			return;
+		}
+	}
+
+	// Resolve an explicitly linked passive prop using the same E trace and nearby registry.
+	// Native interactables above retain precedence; unrelated targets are never consumed.
+	if (Makw_IsAlive() && IsValid(Target) && !PC->IsMoveInputIgnored() && !PC->IsLookInputIgnored() && !Makw_IsRollActive())
+	{
+		for (int32 Index = Makw_NearbyInteractables.Num() - 1; Index >= 0; --Index)
+		{
+			AMakw_MonologuePoint* Point = Cast<AMakw_MonologuePoint>(Makw_NearbyInteractables[Index].Get());
+			if (IsValid(Point) && Point->Makw_CanExamineTarget(Target, this))
+			{
+				Point->Makw_InteractNative(this);
+				return;
+			}
+		}
 	}
 
 	// A camera ray can miss a narrow ladder or hit the wall behind it.
@@ -419,7 +646,7 @@ void AMakwaCharacter::Makw_TryInteract()
 			}
 		}
 	}
-	if (IsValid(Target))
+	if (Makw_IsAlive() && IsValid(Target))
 	{
 		Makw_InteractLegacy(Target);
 	}
@@ -450,11 +677,13 @@ void AMakwaCharacter::Makw_SetNearbyInteractable(AActor* Interactable, bool bNea
 
 AActor* AMakwaCharacter::Makw_GetPromptActor(AActor* LegacyActor) const
 {
+	if (!Makw_IsAlive() && !Makw_IsSpirit()) { return nullptr; }
 	for (int32 Index = Makw_NearbyInteractables.Num() - 1; Index >= 0; --Index)
 	{
 		AActor* Actor = Makw_NearbyInteractables[Index].Get();
 		if (IsValid(Actor) && !Actor->IsHidden() && Actor->GetActorEnableCollision())
 		{
+			if (Makw_IsSpirit() && !Cast<AMakw_Ladder>(Actor)) { continue; }
 			if (const AMakw_Ladder* Ladder = Cast<AMakw_Ladder>(Actor))
 			{
 				if (!Ladder->Makw_CanShowPrompt(this))
@@ -470,5 +699,5 @@ AActor* AMakwaCharacter::Makw_GetPromptActor(AActor* LegacyActor) const
 	{
 		return Ladder->Makw_CanShowPrompt(this) ? LegacyActor : nullptr;
 	}
-	return IsValid(LegacyActor) ? LegacyActor : nullptr;
+	return Makw_IsAlive() && IsValid(LegacyActor) ? LegacyActor : nullptr;
 }
