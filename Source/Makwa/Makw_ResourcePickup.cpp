@@ -3,11 +3,17 @@
 #include "Components/BoxComponent.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/GameInstance.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundBase.h"
+#include "UObject/ConstructorHelpers.h"
 
 #define LOCTEXT_NAMESPACE "MakwResourcePickup"
 
 AMakw_ResourcePickup::AMakw_ResourcePickup()
 {
+	static ConstructorHelpers::FObjectFinder<USoundBase> FoodSound(TEXT("/Game/SFX/Gameplay/SW_Makw_FoodPickup"));
+	Makw_FoodPickupSound = FoodSound.Object;
+
 	PrimaryActorTick.bCanEverTick = false;
 
 	Makw_Mesh = CreateDefaultSubobject<UStaticMeshComponent>(TEXT("Makw_Mesh"));
@@ -87,7 +93,13 @@ bool AMakw_ResourcePickup::Makw_Collect(AActor* Interactor, FText& Message)
 
 	if (UMakw_SurvivalSubsystem* System = Survival.Get())
 	{
-		return System->Makw_TryPickUp(Makw_PortionID, Makw_Resource, Message);
+		const bool bCollected = System->Makw_TryPickUp(Makw_PortionID, Makw_Resource, Message);
+		const APawn* Pawn = Cast<APawn>(Interactor);
+		if (bCollected && Makw_Resource == EMakw_Resource::Food && Pawn && Pawn->IsLocallyControlled())
+		{
+			UGameplayStatics::PlaySound2D(this, Makw_FoodPickupSound);
+		}
+		return bCollected;
 	}
 
 	Message = LOCTEXT("Unavailable", "Resource unavailable.");

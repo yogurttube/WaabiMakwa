@@ -43,6 +43,7 @@ public:
 private:
 	UPROPERTY(Transient)
 	TMap<FName, int32> Makw_ResolvedChoices;
+	int32 Makw_GreedScore = 0;
 
 	static bool Makw_IsValidChoice(FName ChoiceID, int32 GreedDelta);
 };

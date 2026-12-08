@@ -6,6 +6,9 @@
 #include "Components/StaticMeshComponent.h"
 #include "Engine/StaticMesh.h"
 #include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundBase.h"
+#include "UObject/ConstructorHelpers.h"
 
 namespace
 {
@@ -14,6 +17,9 @@ namespace
 
 AMakw_WeaponPickup::AMakw_WeaponPickup()
 {
+    static ConstructorHelpers::FObjectFinder<USoundBase> SpearSound(TEXT("/Game/SFX/Gameplay/SW_Makw_SpearPickup"));
+    Makw_PickupSound = SpearSound.Object;
+
     PrimaryActorTick.bCanEverTick = false;
     Makw_Root = CreateDefaultSubobject<USceneComponent>(TEXT("Makw_Root"));
     SetRootComponent(Makw_Root);
@@ -116,6 +122,8 @@ void AMakw_WeaponPickup::Makw_InteractNative(AMakwaCharacter* Interactor)
 
     // Retire the world pickup only after the equipped component exists and is attached.
     bMakw_Collected = true;
+    Interactor->Makw_RecordSpearDiscovery();
+    UGameplayStatics::PlaySound2D(this, Makw_PickupSound);
     Makw_UpdateNearbyCharacters(false);
     Interactor->Makw_SetNearbyInteractable(this, false);
     SetActorEnableCollision(false);

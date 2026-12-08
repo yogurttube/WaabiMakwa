@@ -212,7 +212,8 @@ float AMakw_DeadCrow::Makw_StartFall(const FVector& LandingPoint)
 	const float Height = static_cast<float>(Makw_FallStart.Z - Makw_FallEnd.Z);
 	Makw_FallDuration = FMath::Max(0.25f, FMath::Sqrt(2.0f * FMath::Max(Height, 0.0f) / 980.0f));
 	// Follow the authored cinematic path rather than the cave's simplified collision.
-	GetWorldTimerManager().SetTimer(Makw_FallTimer, this, &AMakw_DeadCrow::Makw_AdvanceFall, 0.016f, true);
+	GetWorldTimerManager().SetTimer(Makw_FallTimer, this, &AMakw_DeadCrow::Makw_AdvanceFall, 0.016f,
+		FTimerManagerTimerParameters{ .bLoop = true, .bMaxOncePerFrame = true });
 	return Makw_FallDuration;
 }
 
@@ -437,6 +438,7 @@ void AMakw_CrowEncounter::Makw_Feed()
 	FText Message;
 	if (Survival->Makw_FeedAnimal(Makw_ChoiceID, Message))
 	{
+		if (IsValid(Interactor)) { Interactor->Makw_RecordCrowJournal(true); }
 		Makw_ResolveVisuals(true);
 		if (Makw_EatAnimation)
 		{
@@ -538,7 +540,8 @@ void AMakw_CrowEncounter::Makw_Decline()
 	Makw_DeathFocus = FallingCrow->GetActorLocation();
 	Makw_TrackFallingCrow();
 	PC->SetViewTargetWithBlend(Camera, 0.0f);
-	GetWorldTimerManager().SetTimer(Makw_CameraTimer, this, &AMakw_CrowEncounter::Makw_TrackFallingCrow, 0.016f, true);
+	GetWorldTimerManager().SetTimer(Makw_CameraTimer, this, &AMakw_CrowEncounter::Makw_TrackFallingCrow, 0.016f,
+		FTimerManagerTimerParameters{ .bLoop = true, .bMaxOncePerFrame = true });
 	const float FallDuration = FallingCrow->Makw_StartFall(LandingPoint);
 	GetWorldTimerManager().SetTimer(Makw_SequenceTimer, this, &AMakw_CrowEncounter::Makw_FinishDeathSequence,
 		FMath::Max(FallDuration + 1.0f, Makw_FallTimeout), false);
@@ -567,6 +570,10 @@ void AMakw_CrowEncounter::Makw_OnCrowLanded(const FVector& ImpactPoint, float An
 		return;
 	}
 	bMakw_CrowLanded = true;
+	if (AMakwaCharacter* Character = Makw_ActiveCharacter.Get())
+	{
+		Character->Makw_RecordCrowJournal(false);
+	}
 	Makw_FallingCrow.Reset();
 	Makw_DeathFocus = ImpactPoint;
 	Makw_TrackFallingCrow();

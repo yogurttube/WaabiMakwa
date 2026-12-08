@@ -56,6 +56,8 @@ bool UMakw_SurvivalSubsystem::Makw_Consume(
 
 	// Excess is based on the meter before consumption.
 	const bool bExcess = Makw_RequiresExcessConfirmation(Resource);
+	constexpr float GreedyConsumptionThreshold = 75.0f;
+	const bool bGreedyConsumption = Meter >= GreedyConsumptionThreshold;
 	if (bExcess && !bConfirmExcess)
 	{
 		Message = LOCTEXT("ExcessWarning", "You have already had enough.");
@@ -64,7 +66,7 @@ bool UMakw_SurvivalSubsystem::Makw_Consume(
 
 	UMakw_ReputationSubsystem* Reputation = nullptr;
 	FName ChoiceID;
-	if (bExcess)
+	if (bGreedyConsumption)
 	{
 		UGameInstance* Instance = GetGameInstance();
 		Reputation = Instance ? Instance->GetSubsystem<UMakw_ReputationSubsystem>() : nullptr;
@@ -88,7 +90,7 @@ bool UMakw_SurvivalSubsystem::Makw_Consume(
 	Inventory.RemoveAt(0);
 	Meter = FMath::Min(100.0f, Meter + (bFood ? 25.0f : 35.0f));
 
-	if (bExcess && !Reputation->Makw_RecordChoice(ChoiceID, 1))
+	if (bGreedyConsumption && !Reputation->Makw_RecordChoice(ChoiceID, 1))
 	{
 		Inventory.Insert(PortionID, 0);
 		Meter = PreviousMeter;

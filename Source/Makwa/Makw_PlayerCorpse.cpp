@@ -24,7 +24,7 @@ bool AMakw_PlayerCorpse::Makw_CopyBody(AMakwaCharacter* Character)
     if (!IsValid(Character)) { return false; }
     USkeletalMeshComponent* Source = Character->GetMesh();
     if (!IsValid(Source) || !IsValid(Source->GetSkeletalMeshAsset())) { return false; }
-    BodyMesh->SetSkeletalMesh(Source->GetSkeletalMeshAsset());
+    BodyMesh->SetSkinnedAssetAndUpdate(Source->GetSkeletalMeshAsset(), true);
     for (int32 Index = 0; Index < Source->GetNumMaterials(); ++Index)
     {
         BodyMesh->SetMaterial(Index, Source->GetMaterial(Index));

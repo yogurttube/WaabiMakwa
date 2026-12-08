@@ -90,6 +90,8 @@ void AMakw_MonologuePoint::Makw_InteractNative(AMakwaCharacter* Interactor)
     {
         return;
     }
+    if (bMakw_RecordBearJournal) { Interactor->Makw_RecordBearJournal(); }
+    if (Makw_JournalBeamStage > 0) { Interactor->Makw_RecordBeamJournal(Makw_JournalBeamStage); }
     Interactor->Makw_ShowMonologue(Makw_Thought, Makw_Duration);
     Interactor->Makw_RecordReflection(Makw_DiscoveryID.IsNone() ? GetFName() : Makw_DiscoveryID, Makw_BonfireThought);
 }

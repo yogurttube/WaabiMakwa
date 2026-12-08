@@ -62,6 +62,17 @@ bool FMakw_SurvivalTest::RunTest(const FString& Parameters)
 	TestEqual(TEXT("Failed excess keeps water"), Survival->Makw_GetCount(Water), 2);
 	TestFalse(TEXT("Feed without reputation fails safely"), Survival->Makw_FeedAnimal(TEXT("Cave.Animal"), Message));
 	TestEqual(TEXT("Failed feeding keeps food"), Survival->Makw_GetCount(Food), 3);
+	FMakw_SurvivalState Boundary = Snapshot;
+	Boundary.Satiety = 75.0f;
+	Boundary.Hydration = 75.0f;
+	TestTrue(TEXT("Restore quarter-empty meters"), Survival->Makw_RestoreSurvival(Boundary));
+	TestFalse(TEXT("Food at 75 needs a reputation entry"), Survival->Makw_Consume(Food, true, Message));
+	TestFalse(TEXT("Water at 75 needs a reputation entry"), Survival->Makw_Consume(Water, true, Message));
+	Boundary.Satiety = 74.99f;
+	Boundary.Hydration = 74.99f;
+	TestTrue(TEXT("Restore meters below the greed threshold"), Survival->Makw_RestoreSurvival(Boundary));
+	TestTrue(TEXT("Food below 75 consumes without greed"), Survival->Makw_Consume(Food, false, Message));
+	TestTrue(TEXT("Water below 75 consumes without greed"), Survival->Makw_Consume(Water, false, Message));
 	Survival->Makw_ResetSurvival();
 	TestEqual(TEXT("Reset food"), Survival->Makw_GetCount(Food), 0);
 	TestEqual(TEXT("Reset satiety"), Survival->Makw_GetSatiety(), 60.0f);

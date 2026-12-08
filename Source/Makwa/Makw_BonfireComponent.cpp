@@ -1,7 +1,5 @@
 #include "Makw_BonfireComponent.h"
 #include "MakwaCharacter.h"
-#include "Makw_SurvivalSubsystem.h"
-#include "Engine/GameInstance.h"
 
 UMakw_BonfireComponent::UMakw_BonfireComponent()
 {
@@ -13,8 +11,7 @@ EMakw_BonfireAction UMakw_BonfireComponent::Makw_ResolveBonfireInteraction(bool 
 	// Resting takes priority so the seated transform is never saved here.
 	if (bIsResting)
 	{
-		bMakw_ReadyToRest = false;
-		bMakw_RestPending = false;
+		Makw_ResetBonfireInteraction();
 		return EMakw_BonfireAction::Stand;
 	}
 
@@ -33,6 +30,11 @@ void UMakw_BonfireComponent::Makw_ResetBonfireInteraction()
 {
 	bMakw_ReadyToRest = false;
 	bMakw_RestPending = false;
+	if (AMakwaCharacter* Character = Makw_RestingCharacter.Get())
+	{
+		Character->Makw_SetJournalResting(false);
+	}
+	Makw_RestingCharacter.Reset();
 }
 
 void UMakw_BonfireComponent::Makw_CompleteRest(AMakwaCharacter* Character)
@@ -41,15 +43,10 @@ void UMakw_BonfireComponent::Makw_CompleteRest(AMakwaCharacter* Character)
 	{
 		return;
 	}
-	bMakw_RestPending = false; // A duplicated Blueprint call cannot consume twice.
+	bMakw_RestPending = false; // A duplicated Blueprint call cannot repeat the rest.
+	Makw_RestingCharacter = Character;
+	Character->Makw_SetJournalResting(true);
 	Character->Makw_HealHealth(100.0f);
-	FText MealMessage;
-	if (UGameInstance* Instance = Character->GetGameInstance())
-	{
-		if (UMakw_SurvivalSubsystem* Survival = Instance->GetSubsystem<UMakw_SurvivalSubsystem>())
-		{
-			Survival->Makw_TryRestMeal(MealMessage);
-		}
-	}
-	Character->Makw_PlayBonfireReflection(Makw_RestThought, MealMessage, Makw_ReflectionLineDuration);
+	// Rest is for health and reflection; food and water remain manual resources.
+	Character->Makw_PlayBonfireReflection(Makw_RestThought, FText::GetEmpty(), Makw_ReflectionLineDuration);
 }

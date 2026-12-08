@@ -22,7 +22,7 @@ public class Makwa : ModuleRules
 			"SlateCore"
 		});
 
-		PrivateDependencyModuleNames.AddRange(new string[] { });
+		PrivateDependencyModuleNames.AddRange(new string[] { "EngineCameras", "Niagara" });
 
 		PublicIncludePaths.AddRange(new string[] {
 			"Makwa",

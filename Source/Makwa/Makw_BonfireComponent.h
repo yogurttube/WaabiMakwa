@@ -41,4 +41,5 @@ public:
 private:
 	bool bMakw_ReadyToRest = false;
 	bool bMakw_RestPending = false;
+	TWeakObjectPtr<AMakwaCharacter> Makw_RestingCharacter;
 };

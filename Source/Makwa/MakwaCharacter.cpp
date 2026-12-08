@@ -2,6 +2,9 @@
 
 #include "MakwaCharacter.h"
 #include "Makw_DeathComponent.h"
+#include "Makw_JournalWidget.h"
+#include "Makw_OmenTrigger.h"
+#include "Engine/Texture2D.h"
 #include "Components/InputComponent.h"
 #include "InputCoreTypes.h"
 #include "Makw_CharacterMovement.h"
@@ -29,10 +32,18 @@
 #include "Engine/HitResult.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
+#include "Kismet/GameplayStatics.h"
+#include "Sound/SoundBase.h"
+#include "UObject/ConstructorHelpers.h"
 
 AMakwaCharacter::AMakwaCharacter(const FObjectInitializer& ObjectInitializer)
 	: Super(ObjectInitializer.SetDefaultSubobjectClass<UMakw_CharacterMovement>(ACharacter::CharacterMovementComponentName))
 {
+	static ConstructorHelpers::FObjectFinder<USoundBase> ZoomSound(TEXT("/Game/SFX/Gameplay/SW_Makw_MonologueZoom"));
+	static ConstructorHelpers::FObjectFinder<USoundBase> PageSound(TEXT("/Game/SFX/Gameplay/SW_Makw_JournalPage"));
+	Makw_MonologueZoomSound = ZoomSound.Object;
+	Makw_JournalPageSound = PageSound.Object;
+
 	Makw_Death = CreateDefaultSubobject<UMakw_DeathComponent>(TEXT("Makw_Death"));
 	GetCapsuleComponent()->InitCapsuleSize(42.f, 96.0f);
 
@@ -76,6 +87,8 @@ void AMakwaCharacter::BeginPlay()
 
 void AMakwaCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 {
+	GetWorldTimerManager().ClearTimer(Makw_PassageRevealTimer);
+	Makw_SetJournalResting(false);
 	Makw_EndMonologueCamera();
 	GetWorldTimerManager().ClearTimer(Makw_StaminaTimer);
 	Super::EndPlay(EndPlayReason);
@@ -83,13 +96,14 @@ void AMakwaCharacter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 
 void AMakwaCharacter::UnPossessed()
 {
+	Makw_SetJournalResting(false);
 	Makw_EndMonologueCamera();
 	Super::UnPossessed();
 }
 
 void AMakwaCharacter::Makw_ShowMonologue(const FText& Thought, float Duration)
 {
-	if (!Makw_IsAlive() || Thought.IsEmpty() || !IsLocallyControlled() || bMakw_MonologueActive)
+	if (!Makw_IsAlive() || Thought.IsEmpty() || !IsLocallyControlled() || bMakw_MonologueActive || IsValid(Makw_JournalWidget.Get()))
 	{
 		return;
 	}
@@ -117,11 +131,20 @@ void AMakwaCharacter::Makw_ShowMonologue(const FText& Thought, float Duration)
 	Makw_MonologueDuration = SafeDuration;
 	Makw_MonologueStartTime = World->GetTimeSeconds();
 	bMakw_MonologueActive = true;
+	if (Makw_MonologueTargetFOV < Makw_MonologueOriginalFOV)
+	{
+		UGameplayStatics::PlaySound2D(this, Makw_MonologueZoomSound);
+	}
 
 	// IgnoreLookInput stacks: release exactly this lock when the thought ends.
 	PC->SetIgnoreLookInput(true);
+	PC->SetIgnoreMoveInput(true);
+	StopJumping();
+	ConsumeMovementInputVector();
+	GetCharacterMovement()->StopMovementImmediately();
 	GetWorldTimerManager().SetTimer(Makw_MonologueCameraTimer, this,
-		&AMakwaCharacter::Makw_UpdateMonologueCamera, 1.0f / 60.0f, true);
+		&AMakwaCharacter::Makw_UpdateMonologueCamera, 1.0f / 60.0f,
+		FTimerManagerTimerParameters{ .bLoop = true, .bMaxOncePerFrame = true });
 	Makw_ForwardHUDMessage(Thought, SafeDuration);
 }
 
@@ -137,23 +160,36 @@ void AMakwaCharacter::Makw_RecordReflection(FName DiscoveryID, const FText& Thou
 
 void AMakwaCharacter::Makw_PlayBonfireReflection(const FText& OpeningThought, const FText& MealMessage, float LineDuration)
 {
-	if (bMakw_MonologueActive || !IsLocallyControlled())
+	if (bMakw_MonologueActive || !IsLocallyControlled() || !Makw_IsAlive() || IsValid(Makw_JournalWidget.Get()))
 	{
 		return;
 	}
+	const bool bUnlockJournal = bMakw_QuestNoteRead && !bMakw_JournalUnlocked;
 	TArray<FText> Lines;
 	if (!MealMessage.IsEmpty()) { Lines.Add(MealMessage); }
 	if (!OpeningThought.IsEmpty()) { Lines.Add(OpeningThought); }
+	if (bUnlockJournal)
+	{
+		Lines.Add(Makw_QuestRestThought.IsEmpty()
+			? NSLOCTEXT("MakwJournal", "RestThought", "I don't know where I am. I should keep track of what I find.")
+			: Makw_QuestRestThought);
+	}
 	// Keep the scene short; remaining discoveries wait for the next rest.
 	const int32 Count = FMath::Min(3, Makw_PendingReflections.Num());
 	for (int32 Index = 0; Index < Count; ++Index)
 	{
 		Lines.Add(Makw_PendingReflections[Index]);
 	}
-	if (Lines.IsEmpty()) { return; }
+	if (Lines.IsEmpty())
+	{
+		Makw_ConfirmRestDiscoveries();
+		Makw_UpdateJournalControls();
+		return;
+	}
 	const float Seconds = FMath::IsFinite(LineDuration) ? FMath::Clamp(LineDuration, 2.0f, 15.0f) : 5.0f;
 	Makw_ShowMonologue(Lines[0], Seconds);
 	if (!bMakw_MonologueActive) { return; }
+	bMakw_UnlockJournalAfterReflection = bUnlockJournal;
 	Makw_ActiveReflectionLines = MoveTemp(Lines);
 	Makw_NextReflectionLine = 1;
 	Makw_ReflectionLineDuration = Seconds;
@@ -171,7 +207,9 @@ void AMakwaCharacter::Makw_UpdateMonologueCamera()
 	if (!bMakw_MonologueActive || !World || !IsValid(PC) || !IsValid(Camera) ||
 		GetController() != PC || PC->PlayerCameraManager != Camera)
 	{
+		const bool bRetryPassageReveal = bMakw_RevealPassageAfterMonologue;
 		Makw_EndMonologueCamera();
+		if (bRetryPassageReveal) { Makw_QueuePassageReveal(); }
 		return;
 	}
 
@@ -188,7 +226,27 @@ void AMakwaCharacter::Makw_UpdateMonologueCamera()
 	const float Elapsed = static_cast<float>(FMath::Max(0.0, static_cast<double>(World->GetTimeSeconds()) - Makw_MonologueStartTime));
 	if (Elapsed >= Makw_MonologueDuration + Makw_MonologueActiveBlend)
 	{
+		const bool bUnlockJournal = bMakw_UnlockJournalAfterReflection && bMakw_JournalResting && Makw_IsAlive();
+		if (bMakw_JournalResting && !Makw_ActiveReflectionLines.IsEmpty())
+		{
+			Makw_JournalRestView = PC->GetViewTarget();
+		}
+		const bool bCompletedRestReflection = !Makw_ActiveReflectionLines.IsEmpty();
+		const bool bRevealPassage = bMakw_RevealPassageAfterMonologue;
 		Makw_EndMonologueCamera();
+		if (bUnlockJournal)
+		{
+			bMakw_JournalUnlocked = true;
+		}
+		if (bCompletedRestReflection)
+		{
+			Makw_ConfirmRestDiscoveries();
+		}
+		if (bRevealPassage)
+		{
+			Makw_FinishPassageReveal();
+		}
+		Makw_UpdateJournalControls();
 		return;
 	}
 
@@ -214,9 +272,12 @@ void AMakwaCharacter::Makw_EndMonologueCamera()
 		if (APlayerController* PC = Makw_MonologueController.Get())
 		{
 			PC->SetIgnoreLookInput(false);
+			PC->SetIgnoreMoveInput(false);
 		}
 	}
+	bMakw_RevealPassageAfterMonologue = false;
 	bMakw_MonologueActive = false;
+	bMakw_UnlockJournalAfterReflection = false;
 	Makw_ActiveReflectionLines.Reset();
 	Makw_NextReflectionLine = 0;
 	Makw_MonologueController.Reset();
@@ -255,7 +316,333 @@ void AMakwaCharacter::Makw_HealHealth(float Amount)
 
 void AMakwaCharacter::Makw_CancelNarrativeForDeath()
 {
+	const bool bRetryPassageReveal = bMakw_RevealPassageAfterMonologue;
+	Makw_SetJournalResting(false);
 	Makw_EndMonologueCamera();
+	if (bRetryPassageReveal) { Makw_QueuePassageReveal(); }
+}
+
+void AMakwaCharacter::Makw_ReadQuestNote()
+{
+	if (bMakw_QuestNoteRead || !Makw_IsAlive() || !IsLocallyControlled()) { return; }
+	bMakw_QuestNoteRead = true;
+	Makw_QueuePassageReveal();
+	Makw_ForwardHUDMessage(NSLOCTEXT("MakwJournal", "QuestStarted", "New objective: Figure out where you are."), 5.0f);
+}
+
+FText AMakwaCharacter::Makw_GetJournalEntry() const
+{
+	return Makw_QuestNoteEntry.IsEmpty()
+		? NSLOCTEXT("MakwJournal", "NoteEntry", "I found a note in the cave. I need to find out where I am.")
+		: Makw_QuestNoteEntry;
+}
+
+void AMakwaCharacter::Makw_RecordBeamJournal(int32)
+{
+	if (Makw_IsAlive() && IsLocallyControlled())
+	{
+		bMakw_JournalBeamSeen = true;
+		Makw_QueuePassageReveal();
+	}
+}
+
+void AMakwaCharacter::Makw_RecordBearJournal()
+{
+	if (Makw_IsAlive() && IsLocallyControlled())
+	{
+		bMakw_JournalBearSeen = true;
+		Makw_QueuePassageReveal();
+	}
+}
+
+void AMakwaCharacter::Makw_RecordSpearDiscovery()
+{
+	bMakw_FoundSpear = true;
+	Makw_QueuePassageReveal();
+}
+
+void AMakwaCharacter::Makw_RecordCrowJournal(bool bFed)
+{
+	if (Makw_IsAlive() && IsLocallyControlled() && Makw_JournalCrowOutcome == EMakw_JournalCrow::Unseen)
+	{
+		Makw_JournalCrowOutcome = bFed ? EMakw_JournalCrow::Fed : EMakw_JournalCrow::Fallen;
+		Makw_QueuePassageReveal();
+	}
+}
+
+void AMakwaCharacter::Makw_QueuePassageReveal()
+{
+	UWorld* World = GetWorld();
+	if (!World || World->bIsTearingDown || bMakw_RevealPassageAfterMonologue ||
+		World->GetTimerManager().IsTimerActive(Makw_PassageRevealTimer))
+	{
+		return;
+	}
+
+	const UMakw_OmenTriggerState* State = World->GetSubsystem<UMakw_OmenTriggerState>();
+	if (!State || State->HasDiscoverySceneFinished())
+	{
+		return;
+	}
+	for (int32 Index = 0; Index < static_cast<int32>(EMakw_PassageDiscovery::Count); ++Index)
+	{
+		if (!Makw_HasPassageDiscovery(static_cast<EMakw_PassageDiscovery>(Index)))
+		{
+			return;
+		}
+	}
+
+	World->GetTimerManager().SetTimer(Makw_PassageRevealTimer, this, &AMakwaCharacter::Makw_TryStartPassageReveal, 0.15f, false);
+}
+
+void AMakwaCharacter::Makw_TryStartPassageReveal()
+{
+	GetWorldTimerManager().ClearTimer(Makw_PassageRevealTimer);
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!IsValid(PC) || !PC->IsLocalController() || GetWorld()->bIsTearingDown)
+	{
+		return;
+	}
+	if (!Makw_IsAlive() || bMakw_MonologueActive || bMakw_JournalResting || IsValid(Makw_JournalWidget.Get()) ||
+		Makw_IsClimbing() || Makw_IsRollActive() || PC->IsMoveInputIgnored() ||
+		PC->IsLookInputIgnored() || PC->bShowMouseCursor || PC->GetViewTarget() != this)
+	{
+		Makw_QueuePassageReveal();
+		return;
+	}
+	const UMakw_OmenTriggerState* State = GetWorld()->GetSubsystem<UMakw_OmenTriggerState>();
+	if (!State || State->HasDiscoverySceneFinished())
+	{
+		return;
+	}
+
+	Makw_ShowMonologue(NSLOCTEXT("MakwPassage", "RevealReaction", "What was that?"), 2.5f);
+	if (!bMakw_MonologueActive)
+	{
+		Makw_FinishPassageReveal();
+		return;
+	}
+	bMakw_RevealPassageAfterMonologue = true;
+}
+
+void AMakwaCharacter::Makw_FinishPassageReveal()
+{
+	if (UMakw_OmenTriggerState* State = GetWorld()->GetSubsystem<UMakw_OmenTriggerState>())
+	{
+		State->FinishDiscoveryScene();
+	}
+}
+
+UTexture2D* AMakwaCharacter::Makw_GetJournalBackground() const
+{
+	return Makw_JournalBackground.Get();
+}
+
+bool AMakwaCharacter::Makw_HasPassageDiscovery(EMakw_PassageDiscovery Discovery) const
+{
+	switch (Discovery)
+	{
+	case EMakw_PassageDiscovery::Note: return bMakw_QuestNoteRead;
+	case EMakw_PassageDiscovery::BeamScratches: return bMakw_JournalBeamSeen;
+	case EMakw_PassageDiscovery::Spear: return bMakw_FoundSpear;
+	case EMakw_PassageDiscovery::Crow: return Makw_JournalCrowOutcome != EMakw_JournalCrow::Unseen;
+	case EMakw_PassageDiscovery::Bear: return bMakw_JournalBearSeen;
+	default: return false;
+	}
+}
+
+void AMakwaCharacter::Makw_ConfirmRestDiscoveries()
+{
+	const APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!bMakw_JournalResting || !Makw_IsAlive() || bMakw_MonologueActive ||
+		!IsValid(PC) || !PC->IsLocalController() ||
+		!Makw_JournalRestView.IsValid() || PC->GetViewTarget() != Makw_JournalRestView.Get())
+	{
+		return;
+	}
+
+	for (int32 Index = 0; Index < Makw_ConfirmedPassageDiscoveries.Num(); ++Index)
+	{
+		if (Makw_HasPassageDiscovery(static_cast<EMakw_PassageDiscovery>(Index)))
+		{
+			Makw_ConfirmedPassageDiscoveries[Index] = true;
+		}
+	}
+	if (Makw_CanOpenPassage())
+	{
+		if (UMakw_OmenTriggerState* State = GetWorld()->GetSubsystem<UMakw_OmenTriggerState>())
+		{
+			State->CompleteBonfireReview();
+		}
+	}
+}
+
+bool AMakwaCharacter::Makw_CanOpenPassage() const
+{
+	return Makw_ConfirmedPassageDiscoveries.CountSetBits() == Makw_ConfirmedPassageDiscoveries.Num();
+}
+
+bool AMakwaCharacter::Makw_HasJournalDiscovery(int32 Slot) const
+{
+	if (Slot == 0) { return bMakw_JournalBeamSeen; }
+	if (Slot == 1) { return Makw_JournalCrowOutcome != EMakw_JournalCrow::Unseen; }
+	return Slot == 2 && bMakw_JournalBearSeen;
+}
+
+UTexture2D* AMakwaCharacter::Makw_GetJournalSketch(int32 Slot) const
+{
+	if (!Makw_HasJournalDiscovery(Slot)) { return nullptr; }
+	if (Slot == 0)
+	{
+		return Makw_JournalBeamHigh.Get();
+	}
+	if (Slot == 1)
+	{
+		return Makw_JournalCrowOutcome == EMakw_JournalCrow::Fed ? Makw_JournalCrowFed.Get() : Makw_JournalCrowFallen.Get();
+	}
+	return Makw_JournalBear.Get();
+}
+
+FText AMakwaCharacter::Makw_GetJournalReflection(int32 Slot) const
+{
+	if (!Makw_HasJournalDiscovery(Slot)) { return FText::GetEmpty(); }
+	if (Slot == 0)
+	{
+		return NSLOCTEXT("MakwJournal", "BeamHigh", "I followed the scratches up the beam until I had to tip my head back. Whatever made the first set kept growing.");
+	}
+	if (Slot == 1)
+	{
+		return Makw_JournalCrowOutcome == EMakw_JournalCrow::Fed
+			? NSLOCTEXT("MakwJournal", "CrowFed", "It bent its head for the food I left. For a little while I just stood there and watched it eat.")
+			: NSLOCTEXT("MakwJournal", "CrowFallen", "I kept my food. Then I heard it hit the ground. I keep thinking about how little it wanted.");
+	}
+	return NSLOCTEXT("MakwJournal", "Bear", "Someone carved this bear and left it here. Maybe they knew a way out. I wish I knew which way they went.");
+}
+
+void AMakwaCharacter::Makw_SetJournalResting(bool bResting)
+{
+	bMakw_JournalResting = bResting;
+	Makw_JournalRestView.Reset();
+	if (bResting)
+	{
+		if (APlayerController* PC = Cast<APlayerController>(GetController()))
+		{
+			Makw_JournalRestView = PC->GetViewTarget();
+		}
+	}
+	else
+	{
+		Makw_CloseJournal();
+	}
+}
+
+void AMakwaCharacter::Makw_ToggleJournal()
+{
+	if (IsValid(Makw_JournalWidget.Get()))
+	{
+		Makw_CloseJournal();
+		return;
+	}
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	if (!bMakw_JournalUnlocked || !Makw_IsAlive() || !IsLocallyControlled() ||
+		bMakw_MonologueActive || Makw_IsClimbing() || Makw_IsRollActive() || !IsValid(PC)) { return; }
+	const bool bRestingHere = bMakw_JournalResting && Makw_JournalRestView.IsValid() &&
+		PC->GetViewTarget() == Makw_JournalRestView.Get();
+	if (!bRestingHere && (PC->IsMoveInputIgnored() || PC->IsLookInputIgnored() ||
+		PC->bShowMouseCursor || PC->GetViewTarget() != this || !GetCharacterMovement()->IsMovingOnGround())) { return; }
+	// The journal owns only its own input locks and mouse mode.
+	Makw_JournalWidget = CreateWidget<UMakw_JournalWidget>(PC, UMakw_JournalWidget::StaticClass());
+	if (!IsValid(Makw_JournalWidget.Get())) { return; }
+	Makw_JournalWidget->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+	if (!Makw_JournalWidget->AddToPlayerScreen(100))
+	{
+		Makw_JournalWidget = nullptr;
+		return;
+	}
+	Makw_JournalController = PC;
+	UGameplayStatics::PlaySound2D(this, Makw_JournalPageSound);
+	PC->SetIgnoreMoveInput(true);
+	PC->SetIgnoreLookInput(true);
+	StopJumping();
+	GetCharacterMovement()->StopMovementImmediately();
+	Makw_UpdateJournalControls();
+}
+
+void AMakwaCharacter::Makw_CloseJournal()
+{
+	if (IsValid(Makw_JournalWidget.Get()))
+	{
+		Makw_JournalWidget->RemoveFromParent();
+		if (const UWorld* World = GetWorld(); World && !World->bIsTearingDown && IsLocallyControlled())
+		{
+			UGameplayStatics::PlaySound2D(this, Makw_JournalPageSound);
+		}
+	}
+	Makw_JournalWidget = nullptr;
+	if (APlayerController* PC = Makw_JournalController.Get())
+	{
+		PC->SetIgnoreMoveInput(false);
+		PC->SetIgnoreLookInput(false);
+	}
+	Makw_JournalController.Reset();
+	Makw_UpdateJournalControls();
+}
+
+void AMakwaCharacter::Makw_ReleaseJournalMouse()
+{
+	if (APlayerController* PC = Makw_JournalMouseController.Get())
+	{
+		if (bMakw_JournalOwnsMouseMode)
+		{
+			PC->bShowMouseCursor = false;
+			PC->SetInputMode(FInputModeGameOnly());
+		}
+	}
+	bMakw_JournalOwnsMouseMode = false;
+	Makw_JournalMouseController.Reset();
+}
+
+void AMakwaCharacter::Makw_UpdateJournalControls()
+{
+	APlayerController* PC = Cast<APlayerController>(GetController());
+	const bool bBookOpen = IsValid(Makw_JournalWidget.Get());
+	const bool bCanShow = IsValid(PC) && IsLocallyControlled() && Makw_IsAlive() &&
+		bMakw_JournalUnlocked && bMakw_JournalResting && !bMakw_MonologueActive &&
+		Makw_JournalRestView.IsValid() && PC->GetViewTarget() == Makw_JournalRestView.Get() && !bBookOpen;
+	if (!bCanShow && IsValid(Makw_JournalRestButton.Get()))
+	{
+		Makw_JournalRestButton->RemoveFromParent();
+		Makw_JournalRestButton = nullptr;
+	}
+	if (bCanShow && !IsValid(Makw_JournalRestButton.Get()))
+	{
+		Makw_JournalRestButton = CreateWidget<UMakw_JournalWidget>(PC, UMakw_JournalWidget::StaticClass());
+		if (IsValid(Makw_JournalRestButton.Get()))
+		{
+			Makw_JournalRestButton->Makw_SetRestButtonOnly();
+			Makw_JournalRestButton->SetVisibility(ESlateVisibility::SelfHitTestInvisible);
+			if (!Makw_JournalRestButton->AddToPlayerScreen(90)) { Makw_JournalRestButton = nullptr; }
+		}
+	}
+	const bool bNeedsMouse = IsValid(PC) && (bBookOpen || IsValid(Makw_JournalRestButton.Get()));
+	if (!bNeedsMouse || Makw_JournalMouseController.Get() != PC)
+	{
+		Makw_ReleaseJournalMouse();
+	}
+	if (bNeedsMouse && !Makw_JournalMouseController.IsValid())
+	{
+		Makw_JournalMouseController = PC;
+		// Do not take over an existing cursor owned by another menu.
+		if (!PC->bShowMouseCursor)
+		{
+			bMakw_JournalOwnsMouseMode = true;
+			FInputModeGameAndUI Mode;
+			Mode.SetHideCursorDuringCapture(false);
+			Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+			PC->SetInputMode(Mode);
+			PC->bShowMouseCursor = true;
+		}
+	}
 }
 
 void AMakwaCharacter::Makw_EmergencyRecover()
@@ -292,7 +679,7 @@ bool AMakwaCharacter::Makw_IsRollActive() const
 
 bool AMakwaCharacter::CanJumpInternal_Implementation() const
 {
-	return Super::CanJumpInternal_Implementation() && !Makw_IsRollActive() &&
+	return !bMakw_MonologueActive && Super::CanJumpInternal_Implementation() && !Makw_IsRollActive() &&
 		(bWasJumping || Makw_CanSpendStamina(Makw_JumpCost));
 }
 
@@ -367,6 +754,7 @@ void AMakwaCharacter::Makw_RegenerateStamina()
 void AMakwaCharacter::SetupPlayerInputComponent(UInputComponent* PlayerInputComponent)
 {
 	PlayerInputComponent->BindKey(EKeys::K, IE_Pressed, this, &AMakwaCharacter::Makw_EmergencyRecover).bConsumeInput = false;
+	PlayerInputComponent->BindKey(EKeys::J, IE_Pressed, this, &AMakwaCharacter::Makw_ToggleJournal).bConsumeInput = true;
 	if (UEnhancedInputComponent* EnhancedInputComponent = Cast<UEnhancedInputComponent>(PlayerInputComponent))
 	{
 
@@ -536,6 +924,7 @@ void AMakwaCharacter::DoLook(float Yaw, float Pitch)
 
 void AMakwaCharacter::DoJumpStart()
 {
+	if (bMakw_MonologueActive || IsValid(Makw_JournalWidget.Get())) { return; }
 	if (Makw_IsClimbing())
 	{
 		if (GetController() && !GetController()->IsMoveInputIgnored())
@@ -560,6 +949,7 @@ void AMakwaCharacter::DoJumpEnd()
 
 void AMakwaCharacter::Makw_TryInteract()
 {
+	if (IsValid(Makw_JournalWidget.Get())) { return; }
 	if (!Makw_IsAlive() && !Makw_IsSpirit())
 	{
 		if (Makw_Death) { Makw_Death->Makw_ReleaseSpirit(); }
@@ -677,14 +1067,18 @@ void AMakwaCharacter::Makw_SetNearbyInteractable(AActor* Interactable, bool bNea
 
 AActor* AMakwaCharacter::Makw_GetPromptActor(AActor* LegacyActor) const
 {
-	if (!Makw_IsAlive() && !Makw_IsSpirit()) { return nullptr; }
+	if (IsValid(Makw_JournalWidget.Get())) { return nullptr; }
+	const bool bAlive = Makw_IsAlive();
+	const bool bSpirit = Makw_IsSpirit();
+	if (!bAlive && !bSpirit) { return nullptr; }
 	for (int32 Index = Makw_NearbyInteractables.Num() - 1; Index >= 0; --Index)
 	{
 		AActor* Actor = Makw_NearbyInteractables[Index].Get();
 		if (IsValid(Actor) && !Actor->IsHidden() && Actor->GetActorEnableCollision())
 		{
-			if (Makw_IsSpirit() && !Cast<AMakw_Ladder>(Actor)) { continue; }
-			if (const AMakw_Ladder* Ladder = Cast<AMakw_Ladder>(Actor))
+			const AMakw_Ladder* Ladder = Cast<AMakw_Ladder>(Actor);
+			if (bSpirit && !Ladder) { continue; }
+			if (Ladder)
 			{
 				if (!Ladder->Makw_CanShowPrompt(this))
 				{
@@ -699,5 +1093,5 @@ AActor* AMakwaCharacter::Makw_GetPromptActor(AActor* LegacyActor) const
 	{
 		return Ladder->Makw_CanShowPrompt(this) ? LegacyActor : nullptr;
 	}
-	return Makw_IsAlive() && IsValid(LegacyActor) ? LegacyActor : nullptr;
+	return bAlive && IsValid(LegacyActor) ? LegacyActor : nullptr;
 }

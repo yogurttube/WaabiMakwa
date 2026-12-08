@@ -9,6 +9,7 @@ class UBoxComponent;
 class UPrimitiveComponent;
 class USceneComponent;
 class UStaticMeshComponent;
+class USoundBase;
 
 // Single local-player weapon slot. The equipped component belongs to the character.
 UCLASS(Blueprintable)
@@ -41,6 +42,9 @@ protected:
     FTransform Makw_EquippedTransform = FTransform::Identity;
 
 private:
+    UPROPERTY(EditDefaultsOnly, Category="Makw|Audio")
+    TObjectPtr<USoundBase> Makw_PickupSound;
+
     bool bMakw_Collected = false;
     void Makw_UpdateNearbyCharacters(bool bNearby);
 

@@ -44,6 +44,13 @@ protected:
     UPROPERTY(EditAnywhere, BlueprintReadOnly, Category="Makw|Narrative")
     FName Makw_DiscoveryID;
 
+    UPROPERTY(EditInstanceOnly, Category="Makw|Journal")
+    bool bMakw_RecordBearJournal = false;
+
+    // 0 = not a beam discovery; 1..3 = highest set of scratches observed.
+    UPROPERTY(EditInstanceOnly, Category="Makw|Journal", meta=(ClampMin="0", ClampMax="3"))
+    int32 Makw_JournalBeamStage = 0;
+
 private:
     UFUNCTION()
     void Makw_OnBeginOverlap(UPrimitiveComponent* OverlappedComponent, AActor* OtherActor,

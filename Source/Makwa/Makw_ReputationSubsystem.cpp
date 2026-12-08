@@ -16,19 +16,14 @@ bool UMakw_ReputationSubsystem::Makw_RecordChoice(
 	}
 
 	Makw_ResolvedChoices.Add(ChoiceID, GreedDelta);
-	const int32 GreedScore = Makw_GetGreedScore();
-	Makw_OnChoiceRecorded.Broadcast(ChoiceID, GreedDelta, GreedScore);
+	Makw_GreedScore += GreedDelta;
+	Makw_OnChoiceRecorded.Broadcast(ChoiceID, GreedDelta, Makw_GreedScore);
 	return true;
 }
 
 int32 UMakw_ReputationSubsystem::Makw_GetGreedScore() const
 {
-	int32 Score = 0;
-	for (const TPair<FName, int32>& Choice : Makw_ResolvedChoices)
-	{
-		Score += Choice.Value;
-	}
-	return Score;
+	return Makw_GreedScore;
 }
 
 int32 UMakw_ReputationSubsystem::Makw_GetOmenLevel() const
@@ -50,19 +45,23 @@ TMap<FName, int32> UMakw_ReputationSubsystem::Makw_GetChoices() const
 bool UMakw_ReputationSubsystem::Makw_RestoreChoices(
 	const TMap<FName, int32>& SavedChoices)
 {
+	int32 RestoredGreedScore = 0;
 	for (const TPair<FName, int32>& Choice : SavedChoices)
 	{
 		if (!Makw_IsValidChoice(Choice.Key, Choice.Value))
 		{
 			return false;
 		}
+		RestoredGreedScore += Choice.Value;
 	}
 
 	Makw_ResolvedChoices = SavedChoices;
+	Makw_GreedScore = RestoredGreedScore;
 	return true;
 }
 
 void UMakw_ReputationSubsystem::Makw_ResetReputation()
 {
 	Makw_ResolvedChoices.Reset();
+	Makw_GreedScore = 0;
 }

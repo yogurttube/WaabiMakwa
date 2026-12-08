@@ -9,6 +9,7 @@
 class UBoxComponent;
 class UPrimitiveComponent;
 class UStaticMeshComponent;
+class USoundBase;
 
 UCLASS(Blueprintable)
 class MAKWA_API AMakw_ResourcePickup : public AActor, public IMakw_Interactable
@@ -39,6 +40,9 @@ protected:
 	EMakw_Resource Makw_Resource = EMakw_Resource::Food;
 
 private:
+	UPROPERTY(EditDefaultsOnly, Category="Makw|Audio")
+	TObjectPtr<USoundBase> Makw_FoodPickupSound;
+
 	TWeakObjectPtr<UMakw_SurvivalSubsystem> Survival;
 
 	UFUNCTION()

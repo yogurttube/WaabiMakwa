@@ -18,6 +18,7 @@ class MAKWA_API AMakw_OmenDirector : public AActor
 public:
 	AMakw_OmenDirector();
 
+	static constexpr int32 DefaultSubtleGreedThreshold = 1;
 	static int32 Makw_GetOmenTier(int32 GreedScore, int32 SubtleThreshold, int32 SevereThreshold);
 
 protected:
@@ -25,7 +26,7 @@ protected:
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	UPROPERTY(EditAnywhere, Category="Makw|Omen", meta=(ClampMin="1"))
-	int32 Makw_SubtleGreedThreshold = 1;
+	int32 Makw_SubtleGreedThreshold = DefaultSubtleGreedThreshold;
 
 	UPROPERTY(EditAnywhere, Category="Makw|Omen", meta=(ClampMin="1", DisplayName="Makw Severe Greed Threshold"))
 	int32 Makw_GreedThreshold = 3;
